@@ -184,6 +184,22 @@ fn screen_jumps_select_visible_wrapped_rows() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+fn screen_middle_clamps_to_short_document() -> Result<(), Box<dyn std::error::Error>> {
+    // No row wraps at this width, and the document is shorter than the body,
+    // so the middle screen row is below the last row.
+    terminal_test("screen-middle", "wrap.diff", 200, 40, None, |session| {
+        session.get_by_text("Binary file —").wait_with_timeout(Some(10_000))?;
+        press(session, "M")?;
+        press(session, "c")?;
+        session.execute(Operation::WaitClipboard { timeout_ms: Some(10_000) })?;
+        match session.execute(Operation::GetClipboard)? {
+            OperationResult::Clipboard(text) if text.starts_with("Binary file — no textual diff") => Ok(()),
+            other => Err(format!("M copied {other:?}").into()),
+        }
+    })
+}
+
+#[test]
 fn prefetched_file_starts_at_top() -> Result<(), Box<dyn std::error::Error>> {
     let repo = std::env::temp_dir().join(format!("drift-wrap-prefetch-{}", std::process::id()));
     std::fs::create_dir(&repo)?;

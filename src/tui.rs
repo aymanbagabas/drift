@@ -2159,15 +2159,16 @@ impl App {
     }
 
     /// Put the cursor on the row shown at a body screen row below the pinned
-    /// headers. `pick` maps the count of filled body rows to an index. The row
-    /// is already visible, so the viewport stays the same.
+    /// headers. `pick` maps the body height to a screen row, which is clamped
+    /// to the last filled row. The row is already visible, so the viewport
+    /// stays the same.
     fn cursor_to_screen(&mut self, pick: impl FnOnce(usize) -> usize) {
         let mut body = self.visual_map();
         let body = body.split_off(self.sticky_rows().len().min(body.len()));
         if body.is_empty() {
             return;
         }
-        self.cursor = body[pick(body.len()).min(body.len() - 1)].0;
+        self.cursor = body[pick(self.viewport_rows().max(1)).min(body.len() - 1)].0;
         self.selected = self.file_at(self.cursor);
     }
 
