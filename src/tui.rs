@@ -1503,12 +1503,6 @@ impl App {
         self.sticky_rows().len()
     }
 
-    /// Map a screen body-row `y` to the document row drawn there: the sticky
-    /// band up top, then linear from `scroll` below it.
-    fn screen_y_to_doc(&self, y: u16) -> usize {
-        self.screen_y_to_visual(y).0
-    }
-
     /// Map a screen body row `y` to the document `(row, visual segment)` drawn
     /// there, including wrapped segments in the sticky band.
     fn screen_y_to_visual(&self, y: u16) -> (usize, usize) {
@@ -1767,14 +1761,13 @@ impl App {
         (row, seg)
     }
 
-    /// Find the first top position that shows a row's final segment, with room
+    /// Find the first top position that shows a visual segment, with room
     /// for the headers pinned at that position, not at the current scroll.
-    fn scroll_for_row(&self, last: usize) -> (usize, usize) {
-        let last_seg = self.vheight(last).saturating_sub(1);
+    fn scroll_for_pos(&self, last: usize, last_seg: usize) -> (usize, usize) {
         let body_h = self.body_h_screen().max(1);
         let (mut row, mut seg) = self.vback(last, last_seg, body_h - 1);
-        let mut remaining = self.vheight(row) - seg
-            + (row + 1..=last).map(|i| self.vheight(i)).sum::<usize>();
+        let mut remaining = (row..last).map(|i| self.vheight(i)).sum::<usize>()
+            + last_seg + 1 - seg;
         let kinds: Vec<RowKind> = self.rows().iter().map(|r| r.kind).collect();
         loop {
             let pinned = sticky_visuals(&kinds, &self.file_starts, row, body_h, |i| self.vheight(i)).len();
@@ -1789,7 +1782,8 @@ impl App {
     }
 
     fn max_scroll_pos(&self) -> (usize, usize) {
-        self.scroll_for_row(self.doc_rows.len().saturating_sub(1))
+        let last = self.doc_rows.len().saturating_sub(1);
+        self.scroll_for_pos(last, self.vheight(last).saturating_sub(1))
     }
 
     /// Clamp a visual position to `[(0,0), max_scroll_pos]`.
@@ -2107,7 +2101,8 @@ impl App {
             } else {
                 // Include the pinned headers at the new top position. Only
                 // move the top down, never up.
-                let (nr, ns) = self.scroll_for_row(self.cursor);
+                let seg = self.vheight(self.cursor).saturating_sub(1);
+                let (nr, ns) = self.scroll_for_pos(self.cursor, seg);
                 if nr > self.scroll || (nr == self.scroll && ns > self.scroll_seg) {
                     self.scroll = nr;
                     self.scroll_seg = ns;
@@ -2134,6 +2129,10 @@ impl App {
         self.scroll = 0;
         self.scroll_seg = 0;
         self.move_cursor(idx as isize);
+        if idx == 0 {
+            self.scroll = 0;
+            self.scroll_seg = 0;
+        }
     }
 
     /// Move the cursor to an absolute row without resetting the viewport.
@@ -2228,9 +2227,32 @@ impl App {
         if let Some(&(row, cs, ce)) = self.matches.get(i) {
             self.match_i = Some(i);
             self.set_cursor(row);
-            // Pan horizontally so the hit is on screen.
-            let vw = self.content_view_w() as usize;
-            self.hscroll = reveal(self.hscroll, cs, ce, vw).min(self.max_hscroll());
+            if self.wrap {
+                let r = &self.rows()[row];
+                let pane = if self.split_active() && r.kind.is_content() {
+                    Some(match r.kind {
+                        RowKind::Add => Pane::Right,
+                        RowKind::Context if self.pane_cw(r.kind, Some(Pane::Right))
+                            > self.pane_cw(r.kind, Some(Pane::Left)) => Pane::Right,
+                        _ => Pane::Left,
+                    })
+                } else {
+                    None
+                };
+                let cw = self.pane_cw(r.kind, pane);
+                let seg = wrap_seg_for_col(&r.content, cw, self.wrap_prefix_width(r, cw), cs);
+                if !self.visual_map().contains(&(row, seg)) {
+                    let pos = if (row, seg) < (self.scroll, self.scroll_seg) {
+                        (row, seg)
+                    } else {
+                        self.scroll_for_pos(row, seg)
+                    };
+                    (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(pos.0, pos.1);
+                }
+            } else {
+                let vw = self.content_view_w() as usize;
+                self.hscroll = reveal(self.hscroll, cs, ce, vw).min(self.max_hscroll());
+            }
         }
     }
 
@@ -2747,7 +2769,14 @@ impl App {
                         let idx = self.file_window(body_h as usize) + m.y as usize;
                         self.select_file_at(idx);
                     } else {
-                        self.set_cursor(self.screen_y_to_doc(m.y));
+                        let pane = if self.split_active() { self.pane_at(m.x) } else { None };
+                        let (r, c) = self.point_to_content(m.x, m.y, pane);
+                        let top = (self.scroll, self.scroll_seg);
+                        let pinned = (m.y as usize) < self.sticky_h();
+                        self.set_cursor(r);
+                        if self.wrap && !pinned {
+                            (self.scroll, self.scroll_seg) = top;
+                        }
                         // Detect a double-click (same cell, quick succession):
                         // on a hunk header it expands the folded context.
                         let now = Instant::now();
@@ -2772,8 +2801,6 @@ impl App {
                             // Selection is confined to one pane in split view
                             // (each side has its own reading order); `None` in
                             // the unified view spans the whole width.
-                            let pane = if self.split_active() { self.pane_at(m.x) } else { None };
-                            let (r, c) = self.point_to_content(m.x, m.y, pane);
                             self.visual = None; // a click starts a fresh mouse selection
                             self.sel = Some(Sel {
                                 a_row: r,
@@ -4352,6 +4379,13 @@ fn wrap_breaks(content: &[Cell], cw: u16, prefix: u16) -> Vec<u16> {
     breaks
 }
 
+fn wrap_seg_for_col(content: &[Cell], cw: u16, prefix: u16, col: usize) -> usize {
+    let breaks = wrap_breaks(content, cw, prefix);
+    breaks.partition_point(|&start| usize::from(start) <= col)
+        .saturating_sub(1)
+        .min(breaks.len() - 2)
+}
+
 /// For visual segment `seg`, the `(content_column_offset, draw_indent)`: the
 /// first display column of content the segment shows (aligned to a
 /// grapheme-cluster boundary) and how far past the content origin it is drawn.
@@ -5467,6 +5501,18 @@ mod tests {
         assert_eq!(wrap_breaks(&text_cells("aaaa界bbbb"), 5, 0), vec![0, 4, 9, 10]);
         // A row that fits is a single segment: `[0, total)`.
         assert_eq!(wrap_breaks(&text_cells("abc"), 20, 0), vec![0, 3]);
+    }
+
+    #[test]
+    fn wrap_seg_for_col_finds_grapheme_aligned_segments() {
+        use super::{text_cells, wrap_seg_for_col};
+        let content = text_cells("aaaa界bbbb");
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 0), 0);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 3), 0);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 4), 1);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 9), 2);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, usize::MAX), 2);
+        assert_eq!(wrap_seg_for_col(&content, 0, 0, 9), 0);
     }
 
     #[test]
