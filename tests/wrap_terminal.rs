@@ -103,6 +103,9 @@ fn streamed_commit_starts_at_top() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         session.get_by_text("Top").wait_with_timeout(Some(10_000))?;
         session.get_by_text("commit").wait_with_timeout(Some(10_000))?;
+        session.execute(Operation::Resize { cols: 29, rows: 6 })?;
+        session.get_by_text("commit 0123456789abc").wait_with_timeout(Some(10_000))?;
+        session.get_by_text("Top").wait_with_timeout(Some(10_000))?;
         Ok(())
     })
 }

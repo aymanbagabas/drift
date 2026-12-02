@@ -1236,7 +1236,7 @@ impl App {
             }
         }
         if got {
-            self.move_cursor_after_append();
+            self.move_cursor_preserving_top();
         }
     }
 
@@ -1290,11 +1290,11 @@ impl App {
             }
         }
         if got {
-            self.move_cursor_after_append();
+            self.move_cursor_preserving_top();
         }
     }
 
-    fn move_cursor_after_append(&mut self) {
+    fn move_cursor_preserving_top(&mut self) {
         let at_top = self.wrap && (self.cursor, self.scroll, self.scroll_seg) == (0, 0, 0);
         self.move_cursor(0);
         if at_top {
@@ -2889,7 +2889,7 @@ impl App {
                 // repaints unconditionally, and a terminal emits a resize report
                 // per pixel of a window drag, so route reports through this.
                 self.program.autoresize()?;
-                self.move_cursor(0);
+                self.move_cursor_preserving_top();
                 self.scroll_h(0);
             }
             // The terminal can adopt grapheme-cluster mode (DEC 2027) after
