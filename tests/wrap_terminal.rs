@@ -141,6 +141,24 @@ fn file_jump_shows_start_of_wrapped_header() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn hunk_jumps_show_start_of_wrapped_header() -> Result<(), Box<dyn std::error::Error>> {
+    terminal_test("hunk-jump", "wrap.diff", 50, 40, None, |session| {
+        session.get_by_text("Binary file").wait_with_timeout(Some(10_000))?;
+        session.execute(Operation::Resize { cols: 28, rows: 6 })?;
+        for (start, state, jump) in [
+            ("g", "Top", "}"), ("G", "Bot", "{"),
+            ("g", "Top", ")"), ("G", "Bot", "("),
+        ] {
+            press(session, start)?;
+            session.get_by_text(state).wait_with_timeout(Some(10_000))?;
+            press(session, jump)?;
+            session.get_by_text("@@ -1,2 +1,2 @@").wait_with_timeout(Some(10_000))?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn prefetched_file_starts_at_top() -> Result<(), Box<dyn std::error::Error>> {
     let repo = std::env::temp_dir().join(format!("drift-wrap-prefetch-{}", std::process::id()));
     std::fs::create_dir(&repo)?;

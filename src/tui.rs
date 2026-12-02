@@ -1805,6 +1805,17 @@ impl App {
         }
     }
 
+    fn reveal_visual(&mut self, row: usize, seg: usize) {
+        if !self.visual_map().contains(&(row, seg)) {
+            let pos = if (row, seg) < (self.scroll, self.scroll_seg) {
+                (row, seg)
+            } else {
+                self.scroll_for_pos(row, seg)
+            };
+            (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(pos.0, pos.1);
+        }
+    }
+
     fn scroll_by(&mut self, delta: isize) {
         if self.wrap {
             let (r, s) = if delta >= 0 {
@@ -2249,14 +2260,7 @@ impl App {
                 };
                 let cw = self.pane_cw(r.kind, pane);
                 let seg = wrap_seg_for_col(&r.content, cw, self.wrap_prefix_width(r, cw), cs);
-                if !self.visual_map().contains(&(row, seg)) {
-                    let pos = if (row, seg) < (self.scroll, self.scroll_seg) {
-                        (row, seg)
-                    } else {
-                        self.scroll_for_pos(row, seg)
-                    };
-                    (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(pos.0, pos.1);
-                }
+                self.reveal_visual(row, seg);
             } else {
                 let vw = self.content_view_w() as usize;
                 self.hscroll = reveal(self.hscroll, cs, ce, vw).min(self.max_hscroll());
@@ -2924,6 +2928,9 @@ impl App {
         };
         if let Some(i) = target {
             self.move_cursor(i as isize - cur as isize);
+            if self.wrap {
+                self.reveal_visual(i, 0);
+            }
         }
     }
 
