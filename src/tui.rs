@@ -2158,6 +2158,19 @@ impl App {
         self.move_cursor(0);
     }
 
+    /// Put the cursor on the row shown at a body screen row below the pinned
+    /// headers. `pick` maps the count of filled body rows to an index. The row
+    /// is already visible, so the viewport stays the same.
+    fn cursor_to_screen(&mut self, pick: impl FnOnce(usize) -> usize) {
+        let mut body = self.visual_map();
+        let body = body.split_off(self.sticky_rows().len().min(body.len()));
+        if body.is_empty() {
+            return;
+        }
+        self.cursor = body[pick(body.len()).min(body.len() - 1)].0;
+        self.selected = self.file_at(self.cursor);
+    }
+
     fn select_file(&mut self, delta: isize) {
         if self.file_starts.is_empty() {
             return;
@@ -2596,11 +2609,11 @@ impl App {
                 } else if k.matches_any(["G", "end"]) {
                     self.cursor_to(self.rows().len().saturating_sub(1));
                 } else if k.matches("H") {
-                    self.set_cursor(self.scroll);
+                    self.cursor_to_screen(|_| 0);
                 } else if k.matches("M") {
-                    self.set_cursor(self.scroll + self.viewport_rows() / 2);
+                    self.cursor_to_screen(|n| n / 2);
                 } else if k.matches("L") {
-                    self.set_cursor(self.scroll + self.viewport_rows().saturating_sub(1));
+                    self.cursor_to_screen(|n| n - 1);
                 } else if k.matches_any(["0", "^"]) {
                     self.hscroll = 0;
                 } else if k.matches("$") {

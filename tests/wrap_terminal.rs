@@ -159,6 +159,31 @@ fn hunk_jumps_show_start_of_wrapped_header() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn screen_jumps_select_visible_wrapped_rows() -> Result<(), Box<dyn std::error::Error>> {
+    // A fresh session for each key: copying the same text again does not
+    // change the clipboard, so a reused session cannot tell the copies apart.
+    for key in ["H", "M", "L"] {
+        terminal_test(&format!("screen-jump-{key}"), "wrap.diff", 50, 40, None, |session| {
+            session.get_by_text("Binary file").wait_with_timeout(Some(10_000))?;
+            session.execute(Operation::Resize { cols: 28, rows: 6 })?;
+            press(session, "g")?;
+            session.get_by_text("Top").wait_with_timeout(Some(10_000))?;
+            // Every body row shows a segment of the wrapped commit header.
+            press(session, key)?;
+            press(session, "c")?;
+            session.execute(Operation::WaitClipboard { timeout_ms: Some(10_000) })?;
+            match session.execute(Operation::GetClipboard)? {
+                OperationResult::Clipboard(text) if text.starts_with("commit ") => {}
+                other => return Err(format!("{key} copied {other:?}").into()),
+            }
+            session.get_by_text("Top").wait_with_timeout(Some(10_000))?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn prefetched_file_starts_at_top() -> Result<(), Box<dyn std::error::Error>> {
     let repo = std::env::temp_dir().join(format!("drift-wrap-prefetch-{}", std::process::id()));
     std::fs::create_dir(&repo)?;
