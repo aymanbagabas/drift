@@ -1236,7 +1236,7 @@ impl App {
             }
         }
         if got {
-            self.move_cursor(0);
+            self.move_cursor_after_append();
         }
     }
 
@@ -1290,7 +1290,16 @@ impl App {
             }
         }
         if got {
-            self.move_cursor(0);
+            self.move_cursor_after_append();
+        }
+    }
+
+    fn move_cursor_after_append(&mut self) {
+        let at_top = self.wrap && (self.cursor, self.scroll, self.scroll_seg) == (0, 0, 0);
+        self.move_cursor(0);
+        if at_top {
+            self.scroll = 0;
+            self.scroll_seg = 0;
         }
     }
 
@@ -2129,10 +2138,6 @@ impl App {
         self.scroll = 0;
         self.scroll_seg = 0;
         self.move_cursor(idx as isize);
-        if idx == 0 {
-            self.scroll = 0;
-            self.scroll_seg = 0;
-        }
     }
 
     /// Move the cursor to an absolute row without resetting the viewport.
@@ -2159,6 +2164,9 @@ impl App {
             self.cursor = start;
             self.scroll = start.min(self.max_scroll());
             self.move_cursor(0);
+            if self.wrap {
+                (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(start, 0);
+            }
         }
     }
 
@@ -2579,6 +2587,8 @@ impl App {
                     self.scroll_page(-1);
                 } else if k.matches_any(["g", "home"]) {
                     self.cursor_to(0);
+                    self.scroll = 0;
+                    self.scroll_seg = 0;
                 } else if k.matches_any(["G", "end"]) {
                     self.cursor_to(self.rows().len().saturating_sub(1));
                 } else if k.matches("H") {
