@@ -2566,9 +2566,9 @@ impl App {
                 } else if k.matches_any(["l", "right"]) {
                     self.scroll_h(4);
                 } else if k.matches_any(["d", "ctrl+d"]) {
-                    self.scroll_page(page / 2);
+                    self.scroll_page((page / 2).max(1));
                 } else if k.matches_any(["u", "ctrl+u"]) {
-                    self.scroll_page(-page / 2);
+                    self.scroll_page(-(page / 2).max(1));
                 } else if k.matches_any(["ctrl+f", "f", "pagedown", "space"]) {
                     self.scroll_page(page);
                 } else if k.matches_any(["ctrl+b", "b", "pageup"]) {
