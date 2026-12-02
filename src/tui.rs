@@ -163,6 +163,12 @@ enum RowKind {
     Meta,
 }
 
+impl RowKind {
+    fn is_content(self) -> bool {
+        matches!(self, Self::Add | Self::Remove | Self::Context)
+    }
+}
+
 /// Which top-level view is showing.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -1230,7 +1236,7 @@ impl App {
             }
         }
         if got {
-            self.move_cursor(0);
+            self.move_cursor_preserving_top();
         }
     }
 
@@ -1284,7 +1290,16 @@ impl App {
             }
         }
         if got {
-            self.move_cursor(0);
+            self.move_cursor_preserving_top();
+        }
+    }
+
+    fn move_cursor_preserving_top(&mut self) {
+        let at_top = self.wrap && (self.cursor, self.scroll, self.scroll_seg) == (0, 0, 0);
+        self.move_cursor(0);
+        if at_top {
+            self.scroll = 0;
+            self.scroll_seg = 0;
         }
     }
 
@@ -1481,14 +1496,15 @@ impl App {
     /// enclosing file header and the current hunk header, but only once they've
     /// scrolled above the top visible content line (so a header still naturally
     /// on screen isn't duplicated). Capped to leave at least one content row.
-    fn sticky_rows(&self) -> Vec<usize> {
+    fn sticky_rows(&self) -> Vec<(usize, usize)> {
         let rows = self.rows();
         let kinds: Vec<RowKind> = rows.iter().map(|r| r.kind).collect();
-        sticky_at(
+        sticky_visuals(
             &kinds,
             &self.file_starts,
             self.scroll,
             self.body_h_screen(),
+            |i| self.vheight(i),
         )
     }
 
@@ -1496,20 +1512,14 @@ impl App {
         self.sticky_rows().len()
     }
 
-    /// Map a screen body-row `y` to the document row drawn there: the sticky
-    /// band up top, then linear from `scroll` below it.
-    fn screen_y_to_doc(&self, y: u16) -> usize {
-        self.screen_y_to_visual(y).0
-    }
-
     /// Map a screen body row `y` to the document `(row, visual segment)` drawn
-    /// there. Sticky-band rows are segment 0.
+    /// there, including wrapped segments in the sticky band.
     fn screen_y_to_visual(&self, y: u16) -> (usize, usize) {
         let sticky = self.sticky_rows();
         let k = sticky.len();
         let last = self.rows().len().saturating_sub(1);
         if (y as usize) < k {
-            return (sticky[y as usize], 0);
+            return sticky[y as usize];
         }
         if self.wrap {
             return self.vforward(self.scroll, self.scroll_seg, y as usize - k);
@@ -1529,9 +1539,7 @@ impl App {
         let body_total = self.body_h_screen();
         let last = self.rows().len().saturating_sub(1);
         let mut v = Vec::with_capacity(body_total);
-        for &r in sticky.iter().take(body_total) {
-            v.push((r, 0));
-        }
+        v.extend(sticky.iter().copied().take(body_total));
         if self.wrap {
             let (mut row, mut seg) = (self.scroll, self.scroll_seg);
             for _ in k..body_total {
@@ -1561,18 +1569,18 @@ impl App {
 
     /// Content width available for wrapping inside the selection `pane` (the
     /// whole body when unified).
-    fn pane_cw(&self, pane: Option<Pane>) -> u16 {
+    fn pane_cw(&self, kind: RowKind, pane: Option<Pane>) -> u16 {
         let body = self.program.screen().width().saturating_sub(self.sidebar_w());
         // Not clamped to >= 1: a pane too narrow for any content yields 0, which
         // `wrap_seg_count` treats as a single (unwrapped) segment, matching the
         // `cw == 0` fallback in `draw_diff_row` so the (row, seg) mapping and the
         // rendering agree.
-        match pane {
-            None => self.wrap_width(body, Gut::Both),
-            Some(Pane::Left) => self.wrap_width(self.split_left_w(body), Gut::Old),
+        match pane.filter(|_| kind.is_content()) {
+            None => self.wrap_width(kind, body, Gut::Both),
+            Some(Pane::Left) => self.wrap_width(kind, self.split_left_w(body), Gut::Old),
             Some(Pane::Right) => {
                 let lw = self.split_left_w(body);
-                self.wrap_width(body.saturating_sub(lw + 1), Gut::New)
+                self.wrap_width(kind, body.saturating_sub(lw + 1), Gut::New)
             }
         }
     }
@@ -1660,18 +1668,6 @@ impl App {
         max_scroll_for(&kinds, &self.file_starts, self.body_h_screen())
     }
 
-    /// Scroll the viewport by `delta` rows without moving the cursor, clamped to
-    /// the content. Used by drag-select to auto-scroll past the visible edge.
-    /// Content width used to wrap the body in the current unified layout, or
-    /// `u16::MAX` when wrapping is off (every row is then one visual line).
-    fn wrap_cw(&self) -> u16 {
-        if !self.wrap {
-            return u16::MAX;
-        }
-        let body = self.program.screen().width().saturating_sub(self.sidebar_w());
-        self.wrap_width(body, Gut::Both)
-    }
-
     /// Measure and clip the configured symbols against the screen's current
     /// width policy, caching the result. Called once at startup and again if
     /// the terminal adopts grapheme-cluster mode (DEC 2027) after startup,
@@ -1717,25 +1713,19 @@ impl App {
         if !self.wrap {
             return 1;
         }
-        if !matches!(r.kind, RowKind::Add | RowKind::Remove | RowKind::Context) {
-            return 1;
-        }
-        if self.split_active() {
-            let body = self.program.screen().width().saturating_sub(self.sidebar_w());
+        let body = self.program.screen().width().saturating_sub(self.sidebar_w());
+        if self.split_active() && r.kind.is_content() {
             let left_w = self.split_left_w(body);
             let right_w = body.saturating_sub(left_w + 1);
-            let lcw = self.wrap_width(left_w, Gut::Old);
-            let rcw = self.wrap_width(right_w, Gut::New);
-            let lsegs = wrap_seg_count(&r.content, lcw, self.wrap_prefix_width(r, lcw));
-            let rsegs = wrap_seg_count(&r.content, rcw, self.wrap_prefix_width(r, rcw));
+            let lsegs = self.pane_segs(r, left_w, Gut::Old);
+            let rsegs = self.pane_segs(r, right_w, Gut::New);
             match r.kind {
                 RowKind::Remove => lsegs,
                 RowKind::Add => rsegs,
                 _ => lsegs.max(rsegs),
             }
         } else {
-            let cw = self.wrap_cw();
-            wrap_seg_count(&r.content, cw, self.wrap_prefix_width(r, cw))
+            self.pane_segs(r, body, Gut::Both)
         }
     }
 
@@ -1780,13 +1770,29 @@ impl App {
         (row, seg)
     }
 
-    /// The furthest-down top position: the last visual line minus `vh - 1`, so
-    /// the final line rests at the bottom of the body.
+    /// Find the first top position that shows a visual segment, with room
+    /// for the headers pinned at that position, not at the current scroll.
+    fn scroll_for_pos(&self, last: usize, last_seg: usize) -> (usize, usize) {
+        let body_h = self.body_h_screen().max(1);
+        let (mut row, mut seg) = self.vback(last, last_seg, body_h - 1);
+        let mut remaining = (row..last).map(|i| self.vheight(i)).sum::<usize>()
+            + last_seg + 1 - seg;
+        let kinds: Vec<RowKind> = self.rows().iter().map(|r| r.kind).collect();
+        loop {
+            let pinned = sticky_visuals(&kinds, &self.file_starts, row, body_h, |i| self.vheight(i)).len();
+            let extra = (remaining + pinned).saturating_sub(body_h);
+            if extra == 0 {
+                return (row, seg);
+            }
+            let step = extra.min(self.vheight(row) - seg);
+            (row, seg) = self.vforward(row, seg, step);
+            remaining -= step;
+        }
+    }
+
     fn max_scroll_pos(&self) -> (usize, usize) {
         let last = self.doc_rows.len().saturating_sub(1);
-        let last_seg = self.vheight(last).saturating_sub(1);
-        let vh = self.viewport_rows().max(1);
-        self.vback(last, last_seg, vh - 1)
+        self.scroll_for_pos(last, self.vheight(last).saturating_sub(1))
     }
 
     /// Clamp a visual position to `[(0,0), max_scroll_pos]`.
@@ -1796,6 +1802,17 @@ impl App {
             (mr, ms)
         } else {
             (row, seg)
+        }
+    }
+
+    fn reveal_visual(&mut self, row: usize, seg: usize) {
+        if !self.visual_map().contains(&(row, seg)) {
+            let pos = if (row, seg) < (self.scroll, self.scroll_seg) {
+                (row, seg)
+            } else {
+                self.scroll_for_pos(row, seg)
+            };
+            (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(pos.0, pos.1);
         }
     }
 
@@ -2011,9 +2028,9 @@ impl App {
     }
 
     /// Screen column, within a pane, where a row's content begins: after the
-    /// gutter and the parent change columns (hunk/note rows have no sign).
+    /// gutter and the parent change columns (headers have no sign).
     fn content_start(&self, kind: RowKind, gut: Gut) -> u16 {
-        let sign = if matches!(kind, RowKind::Add | RowKind::Remove | RowKind::Context) {
+        let sign = if kind.is_content() {
             self.parent_count
         } else {
             0
@@ -2038,7 +2055,7 @@ impl App {
         }
         // Wrapped: this visual segment shows content columns starting at
         // `col_off`, drawn at the segment's break-indent offset.
-        let cw = self.pane_cw(pane);
+        let cw = self.pane_cw(rows[row].kind, pane);
         let prefix = self.wrap_prefix_width(&rows[row], cw);
         let (col_off, draw_indent) = wrap_seg_offset(&rows[row].content, seg, cw, prefix);
         let content_start = origin + cs + draw_indent;
@@ -2060,13 +2077,13 @@ impl App {
     }
 
     /// (screen origin x, content_start) for a row of `kind` under a selection
-    /// pane. Hunk/Note headers span the full body, so they always anchor at the
+    /// pane. Headers span the full body, so they always anchor at the
     /// body origin regardless of pane.
     fn pane_geom(&self, kind: RowKind, pane: Option<Pane>) -> (u16, u16) {
         let bx = self.body_x();
         match pane {
             None => (bx, self.content_start(kind, Gut::Both)),
-            Some(_) if matches!(kind, RowKind::Hunk | RowKind::Note | RowKind::File | RowKind::Meta | RowKind::CommitLine) => {
+            Some(_) if !kind.is_content() => {
                 (bx, self.content_start(kind, Gut::Both))
             }
             Some(Pane::Left) => (bx, self.content_start(kind, Gut::Old)),
@@ -2081,17 +2098,10 @@ impl App {
     /// pane holds context + removals, the right holds context + additions;
     /// headers belong to both. In unified view every row qualifies.
     fn row_in_pane(kind: RowKind, pane: Option<Pane>) -> bool {
-        match pane {
-            None => true,
-            Some(Pane::Left) => matches!(
-                kind,
-                RowKind::Context | RowKind::Remove | RowKind::Hunk | RowKind::Note | RowKind::File | RowKind::Meta | RowKind::CommitLine
-            ),
-            Some(Pane::Right) => matches!(
-                kind,
-                RowKind::Context | RowKind::Add | RowKind::Hunk | RowKind::Note | RowKind::File | RowKind::Meta | RowKind::CommitLine
-            ),
-        }
+        !matches!(
+            (kind, pane),
+            (RowKind::Add, Some(Pane::Left)) | (RowKind::Remove, Some(Pane::Right))
+        )
     }
 
     /// Move the cursor line by `delta`, then scroll the viewport just enough to
@@ -2109,11 +2119,10 @@ impl App {
                 self.scroll = self.cursor;
                 self.scroll_seg = 0;
             } else {
-                // Keep the cursor's last visual line on screen: the lowest top
-                // that still shows it is `vback(cursor_last, vh - 1)`. Only move
-                // the top down, never up.
-                let clast = self.vheight(self.cursor).saturating_sub(1);
-                let (nr, ns) = self.vback(self.cursor, clast, vh - 1);
+                // Include the pinned headers at the new top position. Only
+                // move the top down, never up.
+                let seg = self.vheight(self.cursor).saturating_sub(1);
+                let (nr, ns) = self.scroll_for_pos(self.cursor, seg);
                 if nr > self.scroll || (nr == self.scroll && ns > self.scroll_seg) {
                     self.scroll = nr;
                     self.scroll_seg = ns;
@@ -2166,6 +2175,9 @@ impl App {
             self.cursor = start;
             self.scroll = start.min(self.max_scroll());
             self.move_cursor(0);
+            if self.wrap {
+                (self.scroll, self.scroll_seg) = self.clamp_scroll_pos(start, 0);
+            }
         }
     }
 
@@ -2234,9 +2246,25 @@ impl App {
         if let Some(&(row, cs, ce)) = self.matches.get(i) {
             self.match_i = Some(i);
             self.set_cursor(row);
-            // Pan horizontally so the hit is on screen.
-            let vw = self.content_view_w() as usize;
-            self.hscroll = reveal(self.hscroll, cs, ce, vw).min(self.max_hscroll());
+            if self.wrap {
+                let r = &self.rows()[row];
+                let pane = if self.split_active() && r.kind.is_content() {
+                    Some(match r.kind {
+                        RowKind::Add => Pane::Right,
+                        RowKind::Context if self.pane_cw(r.kind, Some(Pane::Right))
+                            > self.pane_cw(r.kind, Some(Pane::Left)) => Pane::Right,
+                        _ => Pane::Left,
+                    })
+                } else {
+                    None
+                };
+                let cw = self.pane_cw(r.kind, pane);
+                let seg = wrap_seg_for_col(&r.content, cw, self.wrap_prefix_width(r, cw), cs);
+                self.reveal_visual(row, seg);
+            } else {
+                let vw = self.content_view_w() as usize;
+                self.hscroll = reveal(self.hscroll, cs, ce, vw).min(self.max_hscroll());
+            }
         }
     }
 
@@ -2550,9 +2578,9 @@ impl App {
                 } else if k.matches_any(["l", "right"]) {
                     self.scroll_h(4);
                 } else if k.matches_any(["d", "ctrl+d"]) {
-                    self.scroll_page(page / 2);
+                    self.scroll_page((page / 2).max(1));
                 } else if k.matches_any(["u", "ctrl+u"]) {
-                    self.scroll_page(-page / 2);
+                    self.scroll_page(-(page / 2).max(1));
                 } else if k.matches_any(["ctrl+f", "f", "pagedown", "space"]) {
                     self.scroll_page(page);
                 } else if k.matches_any(["ctrl+b", "b", "pageup"]) {
@@ -2563,6 +2591,8 @@ impl App {
                     self.scroll_page(-1);
                 } else if k.matches_any(["g", "home"]) {
                     self.cursor_to(0);
+                    self.scroll = 0;
+                    self.scroll_seg = 0;
                 } else if k.matches_any(["G", "end"]) {
                     self.cursor_to(self.rows().len().saturating_sub(1));
                 } else if k.matches("H") {
@@ -2753,7 +2783,14 @@ impl App {
                         let idx = self.file_window(body_h as usize) + m.y as usize;
                         self.select_file_at(idx);
                     } else {
-                        self.set_cursor(self.screen_y_to_doc(m.y));
+                        let pane = if self.split_active() { self.pane_at(m.x) } else { None };
+                        let (r, c) = self.point_to_content(m.x, m.y, pane);
+                        let top = (self.scroll, self.scroll_seg);
+                        let pinned = (m.y as usize) < self.sticky_h();
+                        self.set_cursor(r);
+                        if self.wrap && !pinned {
+                            (self.scroll, self.scroll_seg) = top;
+                        }
                         // Detect a double-click (same cell, quick succession):
                         // on a hunk header it expands the folded context.
                         let now = Instant::now();
@@ -2778,8 +2815,6 @@ impl App {
                             // Selection is confined to one pane in split view
                             // (each side has its own reading order); `None` in
                             // the unified view spans the whole width.
-                            let pane = if self.split_active() { self.pane_at(m.x) } else { None };
-                            let (r, c) = self.point_to_content(m.x, m.y, pane);
                             self.visual = None; // a click starts a fresh mouse selection
                             self.sel = Some(Sel {
                                 a_row: r,
@@ -2858,7 +2893,7 @@ impl App {
                 // repaints unconditionally, and a terminal emits a resize report
                 // per pixel of a window drag, so route reports through this.
                 self.program.autoresize()?;
-                self.move_cursor(0);
+                self.move_cursor_preserving_top();
                 self.scroll_h(0);
             }
             // The terminal can adopt grapheme-cluster mode (DEC 2027) after
@@ -2893,6 +2928,9 @@ impl App {
         };
         if let Some(i) = target {
             self.move_cursor(i as isize - cur as isize);
+            if self.wrap {
+                self.reveal_visual(i, 0);
+            }
         }
     }
 
@@ -3011,7 +3049,7 @@ impl App {
         // (right edge is the terminal width minus the sidebar); in split view a
         // left-pane highlight also stops at the divider.
         let body_right = if self.sidebar_left() { w } else { w - sw };
-        let right = match sel.pane {
+        let pane_right = match sel.pane {
             Some(Pane::Left) => self.split_div_x().min(body_right),
             _ => body_right,
         };
@@ -3029,7 +3067,6 @@ impl App {
             // them, and the selection's column range maps onto each segment.
             let rows = self.rows();
             let er = er.min(rows.len().saturating_sub(1));
-            let cw = self.pane_cw(sel.pane);
             // Cache the break offsets per row; a row's segments are contiguous
             // in the visual map, so this scans each selected row once.
             let mut breaks_cache: Option<(usize, u16, Vec<u16>)> = None;
@@ -3039,6 +3076,7 @@ impl App {
                     continue;
                 }
                 let row = &rows[r];
+                let right = if row.kind.is_content() { pane_right } else { body_right };
                 if !App::row_in_pane(row.kind, sel.pane) {
                     continue;
                 }
@@ -3047,6 +3085,7 @@ impl App {
                 let start = if r == sr { sc as u16 } else { 0 };
                 let end = if r == er { ec as u16 } else { len };
                 if breaks_cache.as_ref().is_none_or(|(cr, _, _)| *cr != r) {
+                    let cw = self.pane_cw(row.kind, sel.pane);
                     let prefix = self.wrap_prefix_width(row, cw);
                     breaks_cache = Some((r, prefix, wrap_breaks(&row.content, cw, prefix)));
                 }
@@ -3071,7 +3110,7 @@ impl App {
             for r in sr..=er {
                 // A selected row shows either pinned in the sticky band or in
                 // the scrolled content window; otherwise it's off-screen.
-                let y = if let Some(p) = sticky.iter().position(|&s| s == r) {
+                let y = if let Some(p) = sticky.iter().position(|&(s, _)| s == r) {
                     p as u16
                 } else if r >= scroll && r < scroll + body_h {
                     k + (r - scroll) as u16
@@ -3079,6 +3118,7 @@ impl App {
                     continue;
                 };
                 let row = &rows[r];
+                let right = if row.kind.is_content() { pane_right } else { body_right };
                 if !App::row_in_pane(row.kind, sel.pane) {
                     continue;
                 }
@@ -3146,7 +3186,7 @@ impl App {
                 let len = content_cols(&rows[r]);
                 let cur = self.match_i == Some(mi);
                 let panes: &[Option<Pane>] =
-                    if !split || matches!(kind, RowKind::Hunk | RowKind::Note) {
+                    if !split || !kind.is_content() {
                         &[None]
                     } else {
                         &[Some(Pane::Left), Some(Pane::Right)]
@@ -3165,7 +3205,7 @@ impl App {
                         } else {
                             body_right
                         };
-                        let cw = self.pane_cw(pane);
+                        let cw = self.pane_cw(kind, pane);
                         let prefix = self.wrap_prefix_width(&rows[r], cw);
                         // One scan per row/pane; segment `s` spans
                         // `[breaks[s], breaks[s + 1])`.
@@ -3192,7 +3232,7 @@ impl App {
                     }
                     continue;
                 }
-                let y = if let Some(p) = sticky.iter().position(|&s| s == r) {
+                let y = if let Some(p) = sticky.iter().position(|&(s, _)| s == r) {
                     p as u16
                 } else if r >= scroll && r < scroll + body_h {
                     k + (r - scroll) as u16
@@ -3769,20 +3809,18 @@ impl App {
         }
     }
 
-    /// The wrappable content width for a content row drawn in `width` cells with
-    /// gutter mode `gut`: what's left past the line-number gutter and the +/-
-    /// sign column.
-    fn wrap_width(&self, width: u16, gut: Gut) -> u16 {
-        width.saturating_sub(self.gutter_w(gut).saturating_add(self.parent_count))
+    /// Content width after the gutter and any change markers.
+    fn wrap_width(&self, kind: RowKind, width: u16, gut: Gut) -> u16 {
+        width.saturating_sub(self.content_start(kind, gut))
     }
 
-    /// Visual segments a content row occupies inside a single pane of width
+    /// Visual segments a row occupies inside a single pane of width
     /// `pane_w` with gutter mode `gut` (1 when wrapping is off).
     fn pane_segs(&self, r: &Row, pane_w: u16, gut: Gut) -> usize {
         if !self.wrap {
             return 1;
         }
-        let cw = self.wrap_width(pane_w, gut);
+        let cw = self.wrap_width(r.kind, pane_w, gut);
         wrap_seg_count(&r.content, cw, self.wrap_prefix_width(r, cw))
     }
 
@@ -3805,8 +3843,7 @@ impl App {
         // while iterating; restored right after rendering.
         let rows = std::mem::take(&mut self.doc_rows);
         let mut y: u16 = 0;
-        // Sticky band: one line per pinned header (seg 0, truncated).
-        for &idx in sticky.iter() {
+        for &(idx, seg) in sticky.iter() {
             if y >= body_h {
                 break;
             }
@@ -3814,7 +3851,7 @@ impl App {
                 break;
             };
             let row_bg = self.row_wash(r.kind);
-            self.draw_diff_row(r, x, width, y, row_bg, Gut::Both, 0);
+            self.draw_diff_row(r, x, width, y, row_bg, Gut::Both, seg);
             y += 1;
         }
         // Scrolled content, wrapped, starting at (scroll, scroll_seg).
@@ -3861,15 +3898,14 @@ impl App {
         let sticky = self.sticky_rows();
         let rows = std::mem::take(&mut self.doc_rows);
         let mut y: u16 = 0;
-        // Sticky band: one line per pinned header (seg 0, truncated).
-        for &idx in sticky.iter() {
+        for &(idx, seg) in sticky.iter() {
             if y >= body_h {
                 break;
             }
             let Some(r) = rows.get(idx) else {
                 break;
             };
-            self.draw_split_row(r, x, left_w, div_x, right_x, right_w, y, 0, false);
+            self.draw_split_row(r, x, left_w, div_x, right_x, right_w, y, seg, false);
             y += 1;
         }
         // Scrolled content, wrapped, starting at (scroll, scroll_seg).
@@ -3896,7 +3932,7 @@ impl App {
     }
 
     /// Draw visual segment `seg` of a row across the two split panes at screen
-    /// row `y`. Headers span the full width (seg 0 only); a content row draws
+    /// row `y`. Headers span the full width; a content row draws
     /// its old side left and new side right, hatching the side it doesn't touch
     /// and blanking the shorter side once it runs out of wrapped segments.
     #[allow(clippy::too_many_arguments)]
@@ -3916,9 +3952,8 @@ impl App {
         let bg = cbg.or(self.row_wash(r.kind));
         match r.kind {
             RowKind::File | RowKind::Hunk | RowKind::Note | RowKind::Meta | RowKind::CommitLine => {
-                // A header spans the whole width; it never wraps here.
                 let full = right_x + right_w - x;
-                self.draw_diff_row(r, x, full, y, bg, Gut::Both, 0);
+                self.draw_diff_row(r, x, full, y, bg, Gut::Both, seg);
                 return;
             }
             RowKind::Context => {
@@ -3991,7 +4026,7 @@ impl App {
         let mut cx = x;
 
         // Gutter: line numbers, only on the first visual segment.
-        if seg == 0 && self.config.line_numbers && matches!(r.kind, RowKind::Add | RowKind::Remove | RowKind::Context) {
+        if seg == 0 && self.config.line_numbers && r.kind.is_content() {
             let onum = r.old_no.map(|n| n.to_string()).unwrap_or_default();
             let nnum = r.new_no.map(|n| n.to_string()).unwrap_or_default();
             let gutter = match gut {
@@ -4092,7 +4127,7 @@ impl App {
         // sign). Fall through to the non-wrap offset so the wrap math (which
         // elsewhere clamps widths to >= 1) stays consistent and nothing is drawn
         // at or past the right edge.
-        let (hs, content_x0) = if is_content && self.wrap && cw > 0 {
+        let (hs, content_x0) = if self.wrap && cw > 0 {
             let prefix = self.wrap_prefix_width(r, cw);
             let (col_off, draw_indent) = wrap_seg_offset(&r.content, seg, cw, prefix);
             if seg > 0 {
@@ -4361,6 +4396,13 @@ fn wrap_breaks(content: &[Cell], cw: u16, prefix: u16) -> Vec<u16> {
     breaks
 }
 
+fn wrap_seg_for_col(content: &[Cell], cw: u16, prefix: u16, col: usize) -> usize {
+    let breaks = wrap_breaks(content, cw, prefix);
+    breaks.partition_point(|&start| usize::from(start) <= col)
+        .saturating_sub(1)
+        .min(breaks.len() - 2)
+}
+
 /// For visual segment `seg`, the `(content_column_offset, draw_indent)`: the
 /// first display column of content the segment shows (aligned to a
 /// grapheme-cluster boundary) and how far past the content origin it is drawn.
@@ -4434,6 +4476,20 @@ fn sticky_at(
     }
     out.truncate(body_h.saturating_sub(1));
     out
+}
+
+fn sticky_visuals(
+    kinds: &[RowKind],
+    file_starts: &[usize],
+    scroll: usize,
+    body_h: usize,
+    height: impl Fn(usize) -> usize,
+) -> Vec<(usize, usize)> {
+    sticky_at(kinds, file_starts, scroll, body_h)
+        .into_iter()
+        .flat_map(|row| (0..height(row)).map(move |seg| (row, seg)))
+        .take(body_h.saturating_sub(1))
+        .collect()
 }
 
 /// The furthest the document can scroll: an offset that keeps the last row
@@ -5398,6 +5454,35 @@ mod tests {
     }
 
     #[test]
+    fn sticky_visuals_preserve_header_segments() {
+        use super::{sticky_visuals, RowKind::*};
+        let kinds = [CommitLine, Meta, File, Hunk, Context];
+        let heights = [3, 2, 2, 2, 1];
+        let height = |row| heights[row];
+        assert_eq!(
+            sticky_visuals(&kinds, &[2], 4, 12, height),
+            vec![(0, 0), (0, 1), (0, 2), (2, 0), (2, 1), (3, 0), (3, 1)],
+        );
+        assert_eq!(
+            sticky_visuals(&kinds, &[2], 3, 12, height),
+            vec![(0, 0), (0, 1), (0, 2), (2, 0), (2, 1)],
+        );
+    }
+
+    #[test]
+    fn sticky_visuals_leave_room_for_content() {
+        use super::{sticky_visuals, RowKind::*};
+        let kinds = [CommitLine, File, Hunk, Context];
+        let height = |_| 3;
+        assert_eq!(
+            sticky_visuals(&kinds, &[1], 3, 5, height),
+            vec![(0, 0), (0, 1), (0, 2), (1, 0)],
+        );
+        assert!(sticky_visuals(&kinds, &[1], 3, 1, height).is_empty());
+        assert!(sticky_visuals(&kinds, &[1], 3, 0, height).is_empty());
+    }
+
+    #[test]
     fn wrap_seg_count_counts_visual_lines() {
         use super::{text_cells, wrap_seg_count};
         let a = |n: usize| text_cells(&"a".repeat(n));
@@ -5433,6 +5518,18 @@ mod tests {
         assert_eq!(wrap_breaks(&text_cells("aaaa界bbbb"), 5, 0), vec![0, 4, 9, 10]);
         // A row that fits is a single segment: `[0, total)`.
         assert_eq!(wrap_breaks(&text_cells("abc"), 20, 0), vec![0, 3]);
+    }
+
+    #[test]
+    fn wrap_seg_for_col_finds_grapheme_aligned_segments() {
+        use super::{text_cells, wrap_seg_for_col};
+        let content = text_cells("aaaa界bbbb");
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 0), 0);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 3), 0);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 4), 1);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, 9), 2);
+        assert_eq!(wrap_seg_for_col(&content, 5, 0, usize::MAX), 2);
+        assert_eq!(wrap_seg_for_col(&content, 0, 0, 9), 0);
     }
 
     #[test]

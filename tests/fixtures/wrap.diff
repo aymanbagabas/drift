@@ -1,0 +1,16 @@
+commit 0123456789abcdef0123456789abcdef01234567 (HEAD -> examples/wrapped-headers/COMMIT_TAIL)
+Author: A contributor with a long display name <author@example.org>
+Date:   Thu Nov 26 11:00:00 2026 -0500
+
+    View this patch in a narrow terminal.
+
+diff --git a/docs/guides/terminal-rendering/old-header-tail.txt b/docs/guides/terminal-rendering/new-header-tail.txt
+--- a/docs/guides/terminal-rendering/old-header-tail.txt
++++ b/docs/guides/terminal-rendering/new-header-tail.txt
+@@ -1,2 +1,2 @@ fn a_long_function_name_with_a_long_description()
+ A context line with enough text to continue onto another visual row
+-The previous text also extends beyond a narrow terminal window
++The replacement text extends beyond a narrow terminal window
+diff --git a/binary.bin b/binary.bin
+index 1234567..abcdef0 100644
+Binary files a/binary.bin and b/binary.bin differ
