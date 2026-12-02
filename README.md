@@ -143,12 +143,6 @@ drift -w                  # watch the repo and refresh on every change
 git diff | drift          # pager mode: read a diff from stdin
 ```
 
-Wrap mode applies to every row, including pinned headers. Try the example from a source checkout:
-
-```sh
-cargo run -- --wrap < demo/wrap.diff
-```
-
 Paths after `--` use [Git pathspecs](https://git-scm.com/docs/gitglossary#def_pathspec),
 not regular expressions. Quote glob patterns so Git handles them instead of your shell.
 
