@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 
 use regex::{Regex, RegexBuilder};
 
-use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, Line, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyModifiers, MouseButton};
+use uncurses::probe::{Capabilities, Probe};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::style::{AttrFlags, Link, Style};
-use uncurses::terminal::{TtyInput, TtyOutput};
-use uncurses::text::{grapheme_cells, TextSurface, WidthMode};
+use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
+use uncurses::text::{grapheme_cells, Pen, TextSurface, WidthMode};
 
 use crate::config::{parse_style, Config, Palette};
 use crate::diff::{self, FileDiff, LineKind};
@@ -736,6 +736,8 @@ fn slice_cells(cells: &[Cell], start: usize, end: usize) -> String {
 
 pub struct App {
     program: Program<TtyInput, TtyOutput>,
+    /// Terminal replies to the startup capability query.
+    caps: Capabilities,
     config: Config,
     theme: Theme,
     highlighter: Arc<Highlighter>,
@@ -916,17 +918,13 @@ impl App {
         let theme = Theme::from_config(&config);
         // Read input/output from the controlling terminal (/dev/tty) so the
         // TUI works even when a diff is piped in on stdin (pager mode).
-        let mut program = Program::open()?;
-        program.init_with(ProgramOptions {
+        let mut program = Program::with_options(Terminal::open()?, ProgramOptions {
             mouse: Some(MouseTracking::empty()),
             ..ProgramOptions::default()
         })?;
-        // 0.0.3 no longer probes the terminal at startup. Ask once, and the
-        // event loop below (which observes every event through try_read_event)
-        // adopts synchronized output, grapheme clusters (Unicode core), and
-        // in-band resize as each report comes back — the prefer_* defaults are
-        // all on. Without this query those modes stay off.
-        program.query_capabilities(&[])?;
+        program.init()?;
+        // DA1 marks the end of the capability probe.
+        let caps = Probe::new(program.env()).query_capabilities(program.screen_mut(), true)?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;
         // Paint the whole terminal in the theme's background so unwritten gaps
@@ -944,6 +942,7 @@ impl App {
         let wrap = config.wrap;
         let mut app = App {
             program,
+            caps,
             config,
             theme,
             highlighter,
@@ -2387,6 +2386,7 @@ impl App {
                 // Drain every queued event before the next render so bursts
                 // (held keys, fast scrolling, paste) stay responsive.
                 while let Some(ev) = self.program.try_read_event()? {
+                    self.caps.record(&ev);
                     if self.handle(ev)? {
                         return Ok(());
                     }
@@ -2910,12 +2910,11 @@ impl App {
                 self.move_cursor_preserving_top();
                 self.scroll_h(0);
             }
-            // The terminal can adopt grapheme-cluster mode (DEC 2027) after
-            // startup; try_read_event's observe_event has already flipped the
-            // screen's width policy by the time this arrives. That changes how a
-            // multi-codepoint symbol measures, so re-measure the cached symbols
-            // against the now-current policy.
-            Event::ModeReport { mode: Mode::UNICODE_CORE, .. } => self.refresh_symbols(),
+            Event::PrimaryDeviceAttributes(_) => {
+                self.program.apply_defaults(&self.caps)?;
+                // Grapheme-cluster mode can change the width of cached symbols.
+                self.refresh_symbols();
+            }
             _ => {}
         }
         Ok(false)
@@ -3156,7 +3155,7 @@ impl App {
         for (y, sx, ex) in segs {
             for x in sx..ex {
                 if let Some(c) = self.program.screen_mut().cell_mut((x, y)) {
-                    c.style = sel_style.inherit(&c.style);
+                    c.set_style(sel_style.inherit(&c.style()));
                 }
             }
         }
@@ -3277,9 +3276,7 @@ impl App {
             let st = if cur { &cstyle } else { &mstyle };
             for x in sx..ex {
                 if let Some(c) = self.program.screen_mut().cell_mut((x, y)) {
-                    let link = c.style.link.clone();
-                    c.style = st.clone();
-                    c.style.link = link;
+                    c.set_style(st.clone());
                 }
             }
         }
@@ -3793,10 +3790,11 @@ impl App {
                 // set. This keeps the mascot's transparent halves matching what's
                 // actually drawn behind it.
                 let under = self.program.screen_mut().cell_mut((px, py)).and_then(|c| {
-                    if c.style.attrs.contains(AttrFlags::REVERSE) {
-                        c.style.fg
+                    let style = c.style();
+                    if style.attrs.contains(AttrFlags::REVERSE) {
+                        style.fg
                     } else {
-                        c.style.bg
+                        style.bg
                     }
                 });
                 let (glyph, style) = match (tc, bc) {
@@ -4203,7 +4201,7 @@ impl App {
                 linked_runs(self.program.screen().grapheme_cells(visible),
                     byte_offset + range.start, &r.links, &style, &mut self.text_runs);
                 for run in self.text_runs.drain(..) {
-                    self.program.screen_mut().set_str((screen_x, y), &visible[run.range], run.style);
+                    self.program.screen_mut().set_str((screen_x, y), &visible[run.range], run.pen);
                     screen_x += run.width;
                 }
             }
@@ -4857,7 +4855,7 @@ fn slice_range<'a>(cells: impl Iterator<Item = (&'a str, u8)>, skip: u16, width:
 struct TextRun {
     range: Range<usize>,
     width: u16,
-    style: Style,
+    pen: Pen,
 }
 
 /// Split at link boundaries without splitting graphemes. The text is already
@@ -4882,13 +4880,12 @@ fn linked_runs<'a>(
         let link = links.peek()
             .filter(|(range, _)| range.start < byte_offset + end)
             .map(|(_, link)| link);
-        if let Some(last) = runs.last_mut().filter(|last| last.style.link.as_ref() == link) {
+        if let Some(last) = runs.last_mut().filter(|last| last.pen.link.as_ref() == link) {
             last.range.end = end;
             last.width += width as u16;
         } else {
-            let mut style = base.clone();
-            style.link = link.cloned();
-            runs.push(TextRun { range: end - g.len()..end, width: width as u16, style });
+            let pen = Pen { style: base.clone(), link: link.cloned() };
+            runs.push(TextRun { range: end - g.len()..end, width: width as u16, pen });
         }
     }
 }
@@ -5368,13 +5365,11 @@ mod tests {
         linked_runs(grapheme_cells(text, WidthMode::Grapheme, false), 0, &row.links, &style, &mut runs);
         assert_eq!(runs.iter().map(|r| &text[r.range.clone()]).collect::<Vec<_>>(),
             ["before ", "https://example.org/a", " after ", "https://example.org/a"]);
-        assert!(runs[0].style.link.is_none());
-        assert!(runs[2].style.link.is_none());
-        assert_ne!(runs[1].style.link.as_ref().unwrap().params, runs[3].style.link.as_ref().unwrap().params);
+        assert!(runs[0].pen.link.is_none());
+        assert!(runs[2].pen.link.is_none());
+        assert_ne!(runs[1].pen.link.as_ref().unwrap().params, runs[3].pen.link.as_ref().unwrap().params);
         for run in &runs {
-            let mut expected = style.clone();
-            expected.link = run.style.link.clone();
-            assert_eq!(run.style, expected);
+            assert_eq!(run.pen.style, style);
         }
         assert_eq!(runs.iter().map(|r| r.width as usize).sum::<usize>(), text.len());
     }
@@ -5409,7 +5404,8 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..plain.len());
         assert_eq!(runs[0].width as usize, plain.len());
-        assert_eq!(runs[0].style, plain_style);
+        assert_eq!(runs[0].pen.style, plain_style);
+        assert!(runs[0].pen.link.is_none());
 
         linked_runs(grapheme_cells("", WidthMode::Grapheme, false), 0, &[], &style, &mut runs);
         assert!(runs.is_empty());
@@ -5432,13 +5428,13 @@ mod tests {
                 linked_runs(grapheme_cells(visible, mode, false), range.start, &row.links, &Style::default(), &mut runs);
                 assert_eq!(runs.iter().map(|r| &visible[r.range.clone()]).collect::<String>(), visible);
                 assert_eq!(runs.iter().map(|r| r.width).sum::<u16>(), width);
-                let linked: Vec<_> = runs.iter().filter(|r| r.style.link.is_some()).collect();
+                let linked: Vec<_> = runs.iter().filter(|r| r.pen.link.is_some()).collect();
                 assert_eq!(linked.len(), 1);
                 assert!(visible[linked[0].range.clone()].ends_with(url));
                 if prefix == "\u{0600}" {
                     assert_eq!(&visible[linked[0].range.clone()], format!("{prefix}{url}"));
                 }
-                assert_eq!(linked[0].style.link.as_ref().unwrap().params, row.links[0].1.params);
+                assert_eq!(linked[0].pen.link.as_ref().unwrap().params, row.links[0].1.params);
             }
         }
     }
