@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use regex::{Regex, RegexBuilder};
 
-use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, Line, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
@@ -924,12 +923,8 @@ impl App {
             ..ProgramOptions::default()
         })?;
         program.init()?;
-        // uncurses does not probe the terminal. Ask once, and the event loop
-        // records each reply and adopts synchronized output, grapheme clusters
-        // (Unicode core), and in-band resize as the reports come back — the
-        // prefer_* defaults are all on. Without this query those modes stay off.
+        // DA1 marks the end of the capability probe.
         let caps = Probe::new(program.env()).query_capabilities(program.screen_mut(), true)?;
-        std::io::Write::flush(program.screen_mut())?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;
         // Paint the whole terminal in the theme's background so unwritten gaps
@@ -2392,9 +2387,6 @@ impl App {
                 // (held keys, fast scrolling, paste) stay responsive.
                 while let Some(ev) = self.program.try_read_event()? {
                     self.caps.record(&ev);
-                    if matches!(ev, Event::ModeReport { .. } | Event::Termcap { .. }) {
-                        self.program.apply_defaults(&self.caps)?;
-                    }
                     if self.handle(ev)? {
                         return Ok(());
                     }
@@ -2918,12 +2910,11 @@ impl App {
                 self.move_cursor_preserving_top();
                 self.scroll_h(0);
             }
-            // The terminal can adopt grapheme-cluster mode (DEC 2027) after
-            // startup; try_read_event's observe_event has already flipped the
-            // screen's width policy by the time this arrives. That changes how a
-            // multi-codepoint symbol measures, so re-measure the cached symbols
-            // against the now-current policy.
-            Event::ModeReport { mode: Mode::UNICODE_CORE, .. } => self.refresh_symbols(),
+            Event::PrimaryDeviceAttributes(_) => {
+                self.program.apply_defaults(&self.caps)?;
+                // Grapheme-cluster mode can change the width of cached symbols.
+                self.refresh_symbols();
+            }
             _ => {}
         }
         Ok(false)
