@@ -310,8 +310,7 @@ name, or `default`/`none`/`-` for the terminal's own color. See any file in
 
 Anything you can set in a config file, you can set in git config under the
 `drift` section, which is handy for per-repo overrides. Colors and styles go in
-`colors` and `styles` subsections. Git forbids `_` in a key, so a field like
-`add_emph` becomes `add-emph`:
+`colors` and `styles` subsections:
 
 ```sh
 git config drift.theme nord
