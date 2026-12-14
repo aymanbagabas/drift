@@ -4,20 +4,27 @@ on:
   push:
     tags:
       - "v*"
+  # Re-publish an existing release to crates.io and npm only, e.g. after a
+  # registry failure. GoReleaser is skipped because its artifacts already exist.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish (e.g. v0.0.16)
+        required: true
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
   goreleaser:
+    if: github.event_name == 'push'
     # macOS runner: darwin binaries build natively (FSEvents needs Apple's
     # CoreServices framework, which zig can't provide), and zigbuild still
     # cross-compiles the Linux/Windows targets from here.
     runs-on: macos-latest
-    # id-token lets crates.io trusted publishing exchange GitHub's OIDC token.
-    permissions:
-      contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,9 +95,23 @@ jobs:
           path: dist/
           retention-days: 7
 
-      # Publish the crate last, once the release itself succeeded. Reuses the
-      # toolchain already set up above. Trusted publishing (OIDC) mints a
-      # short-lived token, so no CARGO_REGISTRY_TOKEN secret is needed.
+  crates:
+    needs: goreleaser
+    # Runs after a successful release, or alone on a manual dispatch.
+    if: ${{ !cancelled() && (needs.goreleaser.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    # Trusted publishing (OIDC) mints a short-lived token, so no
+    # CARGO_REGISTRY_TOKEN secret is needed.
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
       - uses: rust-lang/crates-io-auth-action@v1
         id: crates-io-auth
 
@@ -101,6 +122,7 @@ jobs:
 
   npm:
     needs: goreleaser
+    if: ${{ !cancelled() && (needs.goreleaser.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     # OIDC trusted publishing: no NPM_TOKEN; npm authenticates via the OIDC
     # id-token GitHub mints for this job.
@@ -109,6 +131,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-node@v4
         with:
@@ -128,5 +152,5 @@ jobs:
       - name: Publish to npm
         working-directory: npm
         run: |
-          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
           npm publish --access public
