@@ -1607,14 +1607,15 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uncurses"
-version = "0.0.10"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b37e67414167047d60d2c09951db5f1c382ab0ee954ead9c4aaef02b4f87b6d"
+checksum = "14323c109ebdcddaf3c6c1a7778e96c2426485df5896e5dc8b5471fb5fafd58a"
 dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.1",
  "compact_str 0.8.2",
  "libc",
+ "memchr",
  "rustc-hash",
  "sha2 0.11.3",
  "unicode-segmentation",
