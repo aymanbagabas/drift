@@ -64,9 +64,7 @@ jobs:
 
   goreleaser:
     needs: build
-    # macOS runner: the completions hook runs the prebuilt host (darwin arm64)
-    # binary, and the Gemfury CLI installs from Homebrew.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,9 +99,9 @@ jobs:
       # https://gemfury.com/guide/cli/install/
       - name: Install Gemfury CLI
         run: |
-          brew tap gemfury/tap
-          brew trust gemfury/tap
-          brew install fury-cli
+          echo "deb [trusted=yes] https://apt.fury.io/cli/ * *" | sudo tee /etc/apt/sources.list.d/fury-cli.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q fury-cli
           fury --version
 
       # AUR regularly goes down for maintenance (and sometimes answers ssh but
@@ -135,7 +133,8 @@ jobs:
           version: "~> v2"
           args: release --clean ${{ steps.aur.outputs.skip }}
         env:
-          DRIFT_PREBUILT: "1"
+          # The prebuilt binary that runs on this runner; see .goreleaser.yaml.
+          DRIFT_PREBUILT: target/x86_64-unknown-linux-musl/release/drift
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # PAT with write access to homebrew-tap and scoop-bucket.
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}

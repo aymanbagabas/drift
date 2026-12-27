@@ -6,8 +6,9 @@
 # with write access to the tap, bucket, nur, and winget-pkgs fork repos.
 #
 # Release CI builds each target in its own parallel job, places the binaries in
-# target/<triple>/release/, and sets DRIFT_PREBUILT=1. GoReleaser then skips
-# cargo (`tool` becomes the no-op `true`) and only packages and publishes.
+# target/<triple>/release/, and sets DRIFT_PREBUILT to the one that runs on the
+# host. GoReleaser then skips cargo (`tool` becomes the no-op `true`), runs that
+# binary to generate completions, and only packages and publishes.
 # Without DRIFT_PREBUILT (e.g. a local snapshot), GoReleaser builds everything.
 version: 2
 
@@ -22,10 +23,10 @@ before:
       sh -c '{{ if .IsSnapshot }}true{{ else }}grep -q "^version = \"{{ .Version }}\"" Cargo.toml
       || { echo "Cargo.toml version != tag {{ .Version }}"; exit 1; }{{ end }}'
     # Generate the shell completion scripts that the archives and packages ship.
-    # With prebuilt binaries, run the one for the host target.
+    # With prebuilt binaries, run the host one that DRIFT_PREBUILT names.
     - >-
       sh -c 'mkdir -p completions && for sh in bash zsh fish; do
-      {{ if index .Env "DRIFT_PREBUILT" }}"target/$(rustc -vV | sed -n "s/^host: //p")/release/drift"{{ else }}cargo run --quiet --locked --{{ end }}
+      {{ if index .Env "DRIFT_PREBUILT" }}"{{ .Env.DRIFT_PREBUILT }}"{{ else }}cargo run --quiet --locked --{{ end }}
       --completions "$sh" > "completions/drift.$sh" || exit 1; done'
 
 builds:
