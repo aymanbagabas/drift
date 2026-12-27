@@ -1,6 +1,6 @@
 # GoReleaser config for drift. Builds Rust binaries with cargo-zigbuild and
 # publishes archives, checksums, Linux packages, a Homebrew formula, a Scoop
-# manifest, a WinGet manifest (as a PR to microsoft/winget-pkgs), and a Nix
+# manifest, a WinGet manifest (to the aymanbagabas/winget-pkgs fork), and a Nix
 # package (to the aymanbagabas/nur repo). Requires zig + cargo-zigbuild and
 # nix-hash (the Nix pipe shells out to it) in CI, plus a TAP_GITHUB_TOKEN secret
 # with write access to the tap, bucket, nur, and winget-pkgs fork repos.
@@ -165,8 +165,9 @@ scoops:
       name: Ayman Bagabas
       email: ayman.bagabas@gmail.com
 
-# Pushes the manifest to a branch on the aymanbagabas/winget-pkgs fork and opens
-# a PR to microsoft/winget-pkgs. The token must also be allowed to open PRs there.
+# Pushes the manifest to the drift-<version> branch on the aymanbagabas/winget-pkgs
+# fork. Open the PR to microsoft/winget-pkgs by hand: the Microsoft enterprise
+# rejects classic PATs that live longer than 8 days, so CI can't open it.
 winget:
   - name: drift
     package_identifier: AymanBagabas.Drift
@@ -193,12 +194,6 @@ winget:
       name: winget-pkgs
       branch: "drift-{{ .Version }}"
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"
-      pull_request:
-        enabled: true
-        base:
-          owner: microsoft
-          name: winget-pkgs
-          branch: master
     commit_author:
       name: Ayman Bagabas
       email: ayman.bagabas@gmail.com
