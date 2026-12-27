@@ -629,7 +629,7 @@ pub fn builtin_style(theme: &str, component: &str) -> &'static str {
         "statusbar-position" => "foreground cursor",
         "statusbar-help" => "background secondary bold",
         "help-key" => "muted bold",
-        "help-desc" => "muted faint",
+        "help-desc" => "muted",
         "dialog" => "foreground background",
         "dialog-border" => "surface",
         "sidebar-border" => "surface",
