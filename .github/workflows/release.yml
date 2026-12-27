@@ -19,12 +19,52 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  goreleaser:
+  # Build each target in its own job, in parallel. GoReleaser OSS can't split a
+  # release across machines, so the goreleaser job below only packages these
+  # binaries (see DRIFT_PREBUILT in .goreleaser.yaml). Keep this list in sync
+  # with the targets in .goreleaser.yaml.
+  build:
     if: github.event_name == 'push'
-    # macOS runner: darwin binaries build natively (FSEvents needs Apple's
-    # CoreServices framework, which zig can't provide), and zigbuild still
-    # cross-compiles the Linux/Windows targets from here.
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          # darwin builds natively: FSEvents needs Apple's CoreServices
+          # framework, which zig can't provide.
+          - { target: x86_64-apple-darwin, os: macos-latest, command: build }
+          - { target: aarch64-apple-darwin, os: macos-latest, command: build }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, command: zigbuild }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, command: zigbuild }
+          - { target: x86_64-pc-windows-gnu, os: ubuntu-latest, command: zigbuild }
+          - { target: aarch64-pc-windows-gnullvm, os: ubuntu-latest, command: zigbuild }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Zig is the cross-linker cargo-zigbuild drives.
+      - if: matrix.command == 'zigbuild'
+        uses: mlugg/setup-zig@v2
+
+      - if: matrix.command == 'zigbuild'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - run: cargo ${{ matrix.command }} --locked --release --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/drift${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 1
+
+  goreleaser:
+    needs: build
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,9 +72,22 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # Zig is the cross-linker cargo-zigbuild drives; cargo-zigbuild itself is
-      # installed by GoReleaser's before-hook.
-      - uses: mlugg/setup-zig@v2
+      # Put each binary where GoReleaser's rust builder expects it. Artifacts
+      # drop the executable bit, so restore it.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: prebuilt
+
+      - name: Place prebuilt binaries
+        run: |
+          for dir in prebuilt/bin-*; do
+            target="${dir#prebuilt/bin-}"
+            mkdir -p "target/$target/release"
+            mv "$dir"/* "target/$target/release/"
+            chmod +x "target/$target/release/"*
+          done
+          ls -l target/*/release/
 
       # GoReleaser's `nix` publisher shells out to `nix-hash` to compute the
       # nix-base32 archive hashes; without it on PATH the whole Nix pipe is
@@ -46,9 +99,9 @@ jobs:
       # https://gemfury.com/guide/cli/install/
       - name: Install Gemfury CLI
         run: |
-          brew tap gemfury/tap
-          brew trust gemfury/tap
-          brew install fury-cli
+          echo "deb [trusted=yes] https://apt.fury.io/cli/ * *" | sudo tee /etc/apt/sources.list.d/fury-cli.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q fury-cli
           fury --version
 
       # AUR regularly goes down for maintenance (and sometimes answers ssh but
@@ -80,6 +133,8 @@ jobs:
           version: "~> v2"
           args: release --clean ${{ steps.aur.outputs.skip }}
         env:
+          # The prebuilt binary that runs on this runner; see .goreleaser.yaml.
+          DRIFT_PREBUILT: target/x86_64-unknown-linux-musl/release/drift
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # PAT with write access to homebrew-tap and scoop-bucket.
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
