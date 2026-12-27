@@ -41,10 +41,12 @@ builds:
     # which broke drift on older enterprise distros (issue #22). Static musl has
     # no libc floor and runs everywhere, incl. Alpine. mimalloc (see Cargo.toml)
     # offsets musl's slower allocator. Windows stays gnu (mingw), unaffected.
+    # Rust has no aarch64 mingw target, so Windows arm64 uses gnullvm.
     targets:
       - x86_64-unknown-linux-musl
       - aarch64-unknown-linux-musl
       - x86_64-pc-windows-gnu
+      - aarch64-pc-windows-gnullvm
     flags:
       - --release
 
