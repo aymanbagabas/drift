@@ -786,8 +786,8 @@ mod tests {
     #[test]
     fn builtin_style_is_theme_aware() {
         // Shared default for all themes...
-        assert_eq!(builtin_style("onedark", "help-desc"), "muted faint");
-        assert_eq!(builtin_style("dracula", "help-desc"), "muted faint");
+        assert_eq!(builtin_style("onedark", "help-desc"), "muted");
+        assert_eq!(builtin_style("dracula", "help-desc"), "muted");
         // ...except ansi, whose muted is too dim for help text.
         assert_eq!(builtin_style("ansi", "help-desc"), "default");
         // Non-help styles are shared even under ansi.
