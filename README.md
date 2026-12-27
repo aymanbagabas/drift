@@ -38,6 +38,12 @@ No config needed to start. Themes, colors, and keys are all yours to bend later.
 brew install aymanbagabas/tap/drift
 ```
 
+### WinGet (Windows)
+
+```sh
+winget install AymanBagabas.Drift
+```
+
 ### Scoop (Windows)
 
 ```sh

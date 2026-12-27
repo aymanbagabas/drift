@@ -83,3 +83,11 @@ pkg-fmt = "zip"
 [package.metadata.binstall.overrides.x86_64-pc-windows-gnu]
 pkg-url = "{ repo }/releases/download/v{ version }/drift_{ version }_windows_amd64.zip"
 pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/drift_{ version }_windows_arm64.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-gnullvm]
+pkg-url = "{ repo }/releases/download/v{ version }/drift_{ version }_windows_arm64.zip"
+pkg-fmt = "zip"
