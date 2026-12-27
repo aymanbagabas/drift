@@ -1,8 +1,9 @@
 # GoReleaser config for drift. Builds Rust binaries with cargo-zigbuild and
 # publishes archives, checksums, Linux packages, a Homebrew formula, a Scoop
-# manifest, and a Nix package (to the aymanbagabas/nur repo). Requires zig +
-# cargo-zigbuild and nix-hash (the Nix pipe shells out to it) in CI, plus a
-# TAP_GITHUB_TOKEN secret with write access to the tap, bucket, and nur repos.
+# manifest, a WinGet manifest (as a PR to microsoft/winget-pkgs), and a Nix
+# package (to the aymanbagabas/nur repo). Requires zig + cargo-zigbuild and
+# nix-hash (the Nix pipe shells out to it) in CI, plus a TAP_GITHUB_TOKEN secret
+# with write access to the tap, bucket, nur, and winget-pkgs fork repos.
 version: 2
 
 project_name: drift
@@ -160,6 +161,44 @@ scoops:
     homepage: https://github.com/aymanbagabas/drift
     description: A standalone git diff pager for the terminal.
     license: MIT
+    commit_author:
+      name: Ayman Bagabas
+      email: ayman.bagabas@gmail.com
+
+# Pushes the manifest to a branch on the aymanbagabas/winget-pkgs fork and opens
+# a PR to microsoft/winget-pkgs. The token must also be allowed to open PRs there.
+winget:
+  - name: drift
+    package_identifier: AymanBagabas.Drift
+    package_name: drift
+    publisher: Ayman Bagabas
+    publisher_url: https://github.com/aymanbagabas
+    publisher_support_url: https://github.com/aymanbagabas/drift/issues
+    author: Ayman Bagabas
+    homepage: https://github.com/aymanbagabas/drift
+    short_description: A standalone git diff pager for the terminal.
+    license: MIT
+    license_url: https://github.com/aymanbagabas/drift/blob/main/LICENSE
+    release_notes_url: https://github.com/aymanbagabas/drift/releases/tag/{{ .Tag }}
+    tags:
+      - git
+      - diff
+      - pager
+      - cli
+      - terminal
+    dependencies:
+      - package_identifier: Git.Git
+    repository:
+      owner: aymanbagabas
+      name: winget-pkgs
+      branch: "drift-{{ .Version }}"
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
     commit_author:
       name: Ayman Bagabas
       email: ayman.bagabas@gmail.com
